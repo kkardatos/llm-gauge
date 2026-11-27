@@ -47,6 +47,10 @@ def tokens_per_second(token_count: Any, duration_ns: Any) -> float | None:
         return None
     if not isinstance(duration_ns, (int, float)) or duration_ns <= 0:
         return None
+    # Prevent division by zero - this should never happen due to the check above,
+    # but we add it as a safety measure
+    if duration_ns == 0:
+        return None
     return token_count / (duration_ns / 1_000_000_000)
 
 
@@ -83,17 +87,29 @@ def run_one(
     try:
         response = session.post(url, json=payload, timeout=timeout)
         wall_ms = (time.perf_counter() - started) * 1000
-        response.raise_for_status()
 
-        try:
-            data = response.json()
-        except ValueError:
+        # Check if the response status indicates an error
+        if response.status_code >= 400:
             return {
                 "model": model,
                 "prompt": prompt,
                 "ok": False,
                 "wall_ms": wall_ms,
-                "error": "Server returned a non-JSON response.",
+                "error": f"HTTP {response.status_code}: {response.reason}",
+                "raw_response": response.text,
+            }
+
+        response.raise_for_status()
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            return {
+                "model": model,
+                "prompt": prompt,
+                "ok": False,
+                "wall_ms": wall_ms,
+                "error": f"Server returned a non-JSON response: {str(exc)}",
                 "raw_response": response.text,
             }
 
@@ -142,7 +158,7 @@ def run_one(
             "prompt": prompt,
             "ok": False,
             "wall_ms": (time.perf_counter() - started) * 1000,
-            "error": str(exc),
+            "error": f"Request failed: {str(exc)}",
         }
 
 
@@ -330,6 +346,10 @@ def main() -> int:
 
     if args.timeout <= 0:
         parser.error("--timeout must be greater than zero")
+
+    # Validate that models are provided and not empty
+    if not args.models or any(not model.strip() for model in args.models):
+        parser.error("--models must contain at least one non-empty model name")
 
     prompts = read_prompts(args)
     results: list[dict[str, Any]] = []
